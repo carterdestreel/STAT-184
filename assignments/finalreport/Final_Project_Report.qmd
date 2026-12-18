@@ -1,0 +1,170 @@
+---
+title: "Do colleges with more applicants have lower admission rates?"
+author: "Carter de Streel | 978994946"
+format:
+  typst:
+    toc: false
+    number-sections: false
+    papersize: us-letter
+execute:
+  echo: false
+  message: false
+  warning: false
+---
+
+```{r}
+#| include: false
+# 1. read the files
+admissions <- read.csv("data/adm2023.csv")
+schools <- read.csv("data/HD2023.csv", fileEncoding = "UTF-8-BOM")
+print(dim(admissions))
+print(dim(schools))
+
+# Keep only the columns I need
+admissions <- admissions[c("UNITID", "APPLCN", "ADMSSN")]
+schools <- schools[c("UNITID", "INSTNM", "STABBR", "SECTOR")]
+str(admissions)
+str(schools)
+
+# 2.check school IDs and join the files
+print(sum(duplicated(admissions$UNITID)))
+print(sum(duplicated(schools$UNITID)))
+colleges <- merge(admissions, schools, by = "UNITID")
+print(nrow(colleges))
+print(table(colleges$SECTOR, useNA = "ifany"))
+print(unique(colleges$STABBR))
+
+# 1 is public 2 is priv
+colleges <- subset(colleges, SECTOR %in% c(1, 2))
+print(nrow(colleges))
+# codes that arent us states or dc that I gotta remove
+colleges <- subset(colleges, !(STABBR %in% c("PR", "FM", "VI", "GU")))
+print(nrow(colleges))
+
+# 3. data cleaning,
+print(colSums(is.na(colleges)))
+print(subset(colleges, APPLCN == 0 | is.na(ADMSSN)))
+colleges <- subset(colleges, APPLCN > 0 & ADMSSN >= 0 & ADMSSN <= APPLCN)
+print(nrow(colleges))
+
+# 4. calc the admission rate for each school
+colleges$rate <- 100 * colleges$ADMSSN / colleges$APPLCN
+colleges$thousands <- colleges$APPLCN / 1000
+print(summary(colleges$APPLCN))
+print(summary(colleges$rate))
+print(table(colleges$SECTOR))
+```
+
+## Introduction
+
+A college that gets 40,000 applications might sound incredibly hard to get accepted into. But it might also have a lot more spots. I wanted to see how much the number of applicants relates to chances at acceptance at these universities.
+
+I looked at four year public and private nonprofit colleges in the 50 states and Washington, DC, for Fall 2023 admission. I focused on first-time undergraduate applicants seeking a degree or certificate, exluding schools with open admissions.
+
+## Data sources
+
+Both files came from the National Center for Education Statistics (NCES) through IPEDS on December 15, 2026. Every row repersents one school in each file.
+
+**Admissions, fall 2023 (ADM2023).** This file had 1,972 rows and 101 columns. I used the number of students who applied (`APPLCN`) and the number the school admitted (`ADMSSN`).
+
+<https://nces.ed.gov/ipeds/datacenter/data/ADM2023.zip>
+
+**Directory information, 2023 (HD2023).** This file had 6,163 rows and 73 columns. I used the school name (`INSTNM`), state (`STABBR`) and type of college (`SECTOR`) to identify which schools to include.
+
+<https://nces.ed.gov/ipeds/datacenter/data/HD2023.zip>
+
+## Combining and cleaning the data
+
+I used `merge()` in R to match the files by `UNITID`, the ID number for each school. Neither file had duplicate IDs. All 1,972 schools in the admissions file had a match.
+
+Keeping four-year public and private nonprofit colleges left 1,661 schools. Removing schools outside the 50 states and DC left 1,621. Six schools had zero applicants and a missing number of admissions, so I could not calculate their rates and excluded these schools. I also checked that no school admitted more people than applied, in order to help ensure all data was accurate.
+
+That left **1,615 colleges**, being 529 public and 1,086 private nonprofit schools.
+
+{{< pagebreak >}}
+
+## Results
+
+I calculated each school's admission rate by dividing the number admitted by the number who applied and then multiplying it by 100. The average admission rate was 72.1%.
+
+The median number of applicants was 3,330. The smallest applicant pool had just one person, and the largest had 145,903. With such a wide range, I decided to split the colleges into five bins. I found the average admission rate for each group by counting every college equally.
+
+```{r}
+#| results: hide
+#| fig-width: 7
+#| fig-height: 3.2
+#| fig-cap: "Average admission rate by number of applicants"
+# 5. grouping shools by number of applicants
+colleges$group <- cut(colleges$APPLCN,
+                      breaks = c(0, 5000, 10000, 20000, 40000, Inf),
+                      labels = c("Under 5", "5 to <10", "10 to <20", "20 to <40", "40+"),
+                      right = FALSE)
+averages <- tapply(colleges$rate, colleges$group, mean)
+print(table(colleges$group))
+print(round(averages, 1))
+
+par(mar = c(4, 4.5, 1, 1), las = 1)
+
+bars <- barplot(averages, col = "lightblue", ylim = c(0, 100),
+                xlab = "Applicants (thousands)", ylab = "Average admission rate (%)")
+text(bars, averages + 5, paste0(round(averages, 1), "%"))
+```
+
+Figure 1 shows that the average admission rate went down as the number of applicants went up. The 972 schools with fewer than 5,000 applicants admitted an average of 75.8%. The 71 schools with at least 40,000 applicants admitted an average of 40.5%.
+
+The last two groups had the biggest gap, about 24 percentage points. I wondered how much the rates varied within a single group. So I decided to compare two schools with similar applicant amoutns.
+
+## Comparing two schools
+
+Dickinson College and Widener University are both private nonprofit colleges in PA. I picked them because their applicant counts were only 18 people apart.
+
+| College | Applied | Admitted | Admission rate |
+|:---|---:|---:|---:|
+| Dickinson College | 7,185 | 3,095 | 43.1% |
+| Widener University | 7,167 | 6,022 | 84.0% |
+
+Widener admitted almost twice as many students as Dickinson despite both schools falling in the second bar. The average of 72.6% hides how different their rates were, so to see how common that kind of difference was, I plotted all 1,615 colleges.
+
+{{< pagebreak >}}
+
+## Linear regression
+
+I used linear regression to see which way the rates changed and by how much. I used the number of applicants in thousands for $x$ and the admission rate as a percentage for $y$.
+
+```{r}
+#| results: hide
+#| fig-width: 7
+#| fig-height: 3.2
+#| fig-cap: "Admission rates at individual colleges"
+# Comparing the two pa colleges
+print(subset(colleges, INSTNM %in% c("Dickinson College", "Widener University")))
+
+# 6. making a line of best fit
+model <- lm(rate ~ thousands, data = colleges)
+print(summary(model))
+
+par(mar = c(4, 4.5, 1, 1), las = 1)
+plot(colleges$thousands, colleges$rate, pch = 16, cex = 0.5,
+     xlab = "Applicants (thousands)", ylab = "Admission rate (%)")
+abline(model, col = "blue", lwd = 2)
+
+# check the model, especially the college with the most applicants
+colleges$predicted <- fitted(model)
+print(range(colleges$predicted))
+print(colleges[which.max(colleges$APPLCN), ])
+print(mean(abs(colleges$rate - colleges$predicted)))
+```
+
+In Figure 2, each dot represents one college. The blue line slopes down, but many of the dots are far from the line, especially on the left side of the graph.
+
+My line of best fit was $y = 76.60 - 0.53x$. For every 1,000 more applicants, the line goes down about by **0.53 percentage points**. For example, the estimated rate at 15,000 applicants is about 5.3 points lower than at 5,000 applicants.
+
+## How well did the line fit?
+
+The $R^2$ value was 0.121. This means the number of applicants explained about 12% of the differences in admission rates. The line missed the actual rates by about 16.9 percentage points on average.
+
+UCLA had the most applicants at 145,903. Its actual admission rate was 8.7%, but the line gave a rate of $-1.1$%. An admission rate can't be negative, and in this case the line was overestimating the competitiveness of the school due to its number of applicants. According to the averages, UCLA should be more competitive then it is with the amount of applicants it gets. This shows why the line is only useful for describing the general trend.
+
+## Conclusion
+
+Overall, colleges with more applicants tended to have lower admission rates. But the number of applicants alone was a poor way to tell how hard it was to get into a specific school. A large university can offer more spots than a small college. I didn't account for that in the model. I also only looked at one year, so I can't say for certain what would happen at the same college if more students applied next year.
